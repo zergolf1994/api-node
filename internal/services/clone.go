@@ -24,7 +24,7 @@ type CloneResult struct {
 // Logic (matches platform commands.clone-file.ts):
 //  1. Find source file (must not be trashed/deleted/folder)
 //  2. Create new file: copy metadata, set clonedFrom
-//  3. Clone media records: video + thumbnails (no custom path)
+//  3. Clone media records: video + generated sprite.vtt
 func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverride string) (*CloneResult, error) {
 	var result *CloneResult
 
@@ -95,11 +95,13 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 			"deletedAt": bson.M{"$exists": false},
 		}
 
-		// For VIDEO: clone video media + thumbnails without custom path
+		// For VIDEO: clone video media + generated sprite.vtt.
+		// Permanent S3 sprites have a path, so identify them by fileName instead
+		// of treating every thumbnail without a path as a generated sprite.
 		if sourceFile.Type == models.FileTypeVideo {
 			mediaFilter["$or"] = []bson.M{
 				{"type": "video"},
-				{"type": "thumbnail", "path": bson.M{"$exists": false}},
+				{"type": "thumbnail", "fileName": "sprite.vtt"},
 			}
 		}
 
@@ -113,7 +115,7 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 		for mediaCur.Next(sc) {
 			var sourceMedia models.Media
 			if err := mediaCur.Decode(&sourceMedia); err != nil {
-				continue
+				return nil, err
 			}
 
 			newMedia := models.MediaModel.New()
@@ -146,10 +148,12 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 
 			_, err = models.MediaModel.Create(sc, newMedia)
 			if err != nil {
-				log.Printf("⚠️ Failed to clone media %s: %v", sourceMedia.ID, err)
-				continue
+				return nil, err
 			}
 			mediaCount++
+		}
+		if err := mediaCur.Err(); err != nil {
+			return nil, err
 		}
 
 		log.Printf("📋 Cloned %d media records for file %s", mediaCount, newFile.ID)
