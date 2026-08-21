@@ -93,8 +93,14 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 		log.Printf("📋 Cloned file: %s → %s (slug=%s)", sourceFile.ID, newFile.ID, newFile.Slug)
 
 		// 3. Clone media records
+		canonicalSourceFileID := sourceFile.ID
+		if sourceFile.ClonedFrom != nil && *sourceFile.ClonedFrom != "" {
+			canonicalSourceFileID = *sourceFile.ClonedFrom
+		}
 		mediaFilter := bson.M{
-			"fileId":    sourceFileID,
+			// File.clonedFrom is flattened to the first/original file. Always
+			// clone media from that owner instead of an intermediate clone.
+			"fileId":    canonicalSourceFileID,
 			"deletedAt": bson.M{"$exists": false},
 		}
 
@@ -107,6 +113,21 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 				{"type": "audio"},
 				{"type": "subtitle"},
 				{"type": "thumbnail", "fileName": "sprite.vtt"},
+			}
+		}
+
+		// Legacy fallback: the original File may have been removed before
+		// clone promotion. In that case only, use the selected clone's media.
+		if canonicalSourceFileID != sourceFileID {
+			canonicalFileCount, countErr := models.FileModel.Col().CountDocuments(sc, bson.M{
+				"_id":                canonicalSourceFileID,
+				"metadata.deletedAt": bson.M{"$exists": false},
+			})
+			if countErr != nil {
+				return nil, countErr
+			}
+			if canonicalFileCount == 0 {
+				mediaFilter["fileId"] = sourceFileID
 			}
 		}
 
@@ -137,7 +158,7 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 			if sourceMedia.ClonedFrom != nil {
 				newMedia.ClonedFrom = sourceMedia.ClonedFrom
 			} else {
-				newMedia.ClonedFrom = &sourceFileID
+				newMedia.ClonedFrom = &canonicalSourceFileID
 			}
 
 			// Copy metadata
