@@ -24,7 +24,7 @@ type CloneResult struct {
 // Logic (matches platform commands.clone-file.ts):
 //  1. Find source file (must not be trashed/deleted/folder)
 //  2. Create new file: copy metadata, set clonedFrom
-//  3. Clone media records: video + generated sprite.vtt
+//  3. Clone playback media records: video/audio/subtitle + generated sprite.vtt
 func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverride string) (*CloneResult, error) {
 	var result *CloneResult
 
@@ -69,15 +69,18 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 		// Copy metadata
 		if sourceFile.Metadata != nil {
 			newFile.Metadata = &models.FileMetadata{
-				Description: sourceFile.Metadata.Description,
-				Duration:    sourceFile.Metadata.Duration,
-				Highest:     sourceFile.Metadata.Highest,
-				MimeType:    sourceFile.Metadata.MimeType,
-				Size:        sourceFile.Metadata.Size,
-				Source:      sourceFile.Metadata.Source,
-				SourceType:  sourceFile.Metadata.SourceType,
-				SourceHash:  sourceFile.Metadata.SourceHash,
-				Playlist:    sourceFile.Metadata.Playlist,
+				Description:        sourceFile.Metadata.Description,
+				Duration:           sourceFile.Metadata.Duration,
+				Highest:            sourceFile.Metadata.Highest,
+				MimeType:           sourceFile.Metadata.MimeType,
+				Size:               sourceFile.Metadata.Size,
+				Source:             sourceFile.Metadata.Source,
+				SourceType:         sourceFile.Metadata.SourceType,
+				SourceHash:         sourceFile.Metadata.SourceHash,
+				Playlist:           sourceFile.Metadata.Playlist,
+				MediaLayout:        sourceFile.Metadata.MediaLayout,
+				AudioTrackCount:    sourceFile.Metadata.AudioTrackCount,
+				SubtitleTrackCount: sourceFile.Metadata.SubtitleTrackCount,
 			}
 		}
 
@@ -95,12 +98,14 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 			"deletedAt": bson.M{"$exists": false},
 		}
 
-		// For VIDEO: clone video media + generated sprite.vtt.
+		// For VIDEO: clone playable video/audio/subtitle media + generated sprite.vtt.
 		// Permanent S3 sprites have a path, so identify them by fileName instead
 		// of treating every thumbnail without a path as a generated sprite.
 		if sourceFile.Type == models.FileTypeVideo {
 			mediaFilter["$or"] = []bson.M{
 				{"type": "video"},
+				{"type": "audio"},
+				{"type": "subtitle"},
 				{"type": "thumbnail", "fileName": "sprite.vtt"},
 			}
 		}
@@ -138,11 +143,22 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 			// Copy metadata
 			if sourceMedia.Metadata != nil {
 				newMedia.Metadata = &models.MediaMetadata{
-					Size:      sourceMedia.Metadata.Size,
-					Width:     sourceMedia.Metadata.Width,
-					Height:    sourceMedia.Metadata.Height,
-					Duration:  sourceMedia.Metadata.Duration,
-					DirectURL: sourceMedia.Metadata.DirectURL,
+					Size:        sourceMedia.Metadata.Size,
+					Width:       sourceMedia.Metadata.Width,
+					Height:      sourceMedia.Metadata.Height,
+					Duration:    sourceMedia.Metadata.Duration,
+					DirectURL:   sourceMedia.Metadata.DirectURL,
+					SourceIndex: sourceMedia.Metadata.SourceIndex,
+					SourceCodec: sourceMedia.Metadata.SourceCodec,
+					Codec:       sourceMedia.Metadata.Codec,
+					Language:    sourceMedia.Metadata.Language,
+					Title:       sourceMedia.Metadata.Title,
+					IsDefault:   sourceMedia.Metadata.IsDefault,
+					IsForced:    sourceMedia.Metadata.IsForced,
+					Channels:    sourceMedia.Metadata.Channels,
+					SampleRate:  sourceMedia.Metadata.SampleRate,
+					Bitrate:     sourceMedia.Metadata.Bitrate,
+					MediaLayout: sourceMedia.Metadata.MediaLayout,
 				}
 			}
 
