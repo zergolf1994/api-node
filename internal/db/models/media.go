@@ -25,7 +25,13 @@ type MediaMetadata struct {
 	SampleRate  *int        `bson:"sampleRate,omitempty" json:"sampleRate,omitempty"`
 	Bitrate     *int64      `bson:"bitrate,omitempty" json:"bitrate,omitempty"`
 	MediaLayout *string     `bson:"mediaLayout,omitempty" json:"mediaLayout,omitempty"`
+	ClonePolicy *string     `bson:"clonePolicy,omitempty" json:"clonePolicy,omitempty"`
 }
+
+const (
+	MediaClonePolicyShared   = "shared"
+	MediaClonePolicyIsolated = "isolated"
+)
 
 // PrewarmData holds cache prewarm statistics.
 type PrewarmData struct {

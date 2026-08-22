@@ -111,7 +111,10 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 			mediaFilter["$or"] = []bson.M{
 				{"type": "video"},
 				{"type": "audio"},
-				{"type": "subtitle"},
+				{
+					"type":                 "subtitle",
+					"metadata.clonePolicy": bson.M{"$ne": models.MediaClonePolicyIsolated},
+				},
 				{"type": "thumbnail", "fileName": "sprite.vtt"},
 			}
 		}
@@ -138,6 +141,7 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 		defer mediaCur.Close(sc)
 
 		mediaCount := 0
+		subtitleCount := 0
 		for mediaCur.Next(sc) {
 			var sourceMedia models.Media
 			if err := mediaCur.Decode(&sourceMedia); err != nil {
@@ -180,6 +184,7 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 					SampleRate:  sourceMedia.Metadata.SampleRate,
 					Bitrate:     sourceMedia.Metadata.Bitrate,
 					MediaLayout: sourceMedia.Metadata.MediaLayout,
+					ClonePolicy: sourceMedia.Metadata.ClonePolicy,
 				}
 			}
 
@@ -188,12 +193,26 @@ func CloneFile(ctx context.Context, sourceFileID, creatorID, spaceID, nameOverri
 				return nil, err
 			}
 			mediaCount++
+			if sourceMedia.Type == "subtitle" {
+				subtitleCount++
+			}
 		}
 		if err := mediaCur.Err(); err != nil {
 			return nil, err
 		}
 
 		log.Printf("📋 Cloned %d media records for file %s", mediaCount, newFile.ID)
+
+		if sourceFile.Type == models.FileTypeVideo {
+			_, err = models.FileModel.Col().UpdateOne(sc, bson.M{"_id": newFile.ID}, bson.M{
+				"$set": bson.M{
+					"metadata.subtitleTrackCount": subtitleCount,
+				},
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
 
 		result = &CloneResult{
 			FileID: newFile.ID,
