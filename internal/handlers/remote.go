@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"api-node/internal/db/models"
+	"api-node/internal/parsers"
 	"api-node/internal/realtime"
-	"api-node/internal/scraper"
 	"api-node/internal/services"
 	"api-node/internal/utils"
 
@@ -34,9 +34,10 @@ type sourceDefinition struct {
 }
 
 type supportResult struct {
-	Source string
-	Type   string
-	Error  bool
+	Source      string // stable key for duplicate checks, cooldown and storage
+	FetchSource string // request-only input, never persisted as the source
+	Type        string
+	Error       bool
 }
 
 // directExtensions lists video file extensions supported for direct URLs.
@@ -198,7 +199,16 @@ func supportURL(link string) supportResult {
 		if extracted == "" {
 			continue
 		}
-		return supportResult{Source: extracted, Type: src.Type}
+		fetchSource := extracted
+		if src.Type == "missav" {
+			if !parsers.NewMissAVParser().CanHandle(link) {
+				return supportResult{Error: true}
+			}
+			// Keep the original host and query only for this fetch.
+			u.Fragment, u.RawFragment = "", ""
+			fetchSource = u.String()
+		}
+		return supportResult{Source: extracted, FetchSource: fetchSource, Type: src.Type}
 	}
 
 	return supportResult{Error: true}
@@ -273,7 +283,7 @@ func (h *Handler) scrapeSource(ctx context.Context, sourceType, source string) (
 
 	parser := h.registry.FindParser(parserURL)
 	if parser == nil {
-		return nil, fmt.Errorf("no parser found for URL: %s", parserURL)
+		return nil, fmt.Errorf("no parser found for URL: %s", logURL(parserURL))
 	}
 
 	normalizedURL, slug := parser.NormalizeURL(parserURL)
@@ -282,8 +292,7 @@ func (h *Handler) scrapeSource(ctx context.Context, sourceType, source string) (
 	var err error
 
 	if parser.NeedsHTML() {
-		client := scraper.NewHTMLClient()
-		html, fetchErr := client.FetchHTMLWithRetry(ctx, normalizedURL, 3)
+		html, fetchErr := fetchHTML(ctx, parser, normalizedURL)
 		if fetchErr != nil {
 			return nil, fetchErr
 		}
@@ -433,7 +442,7 @@ func (h *Handler) Remote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 5. Scrape URL — ดึง metadata จาก parser
-	scraped, scrapeErr := h.scrapeSource(ctx, support.Type, support.Source)
+	scraped, scrapeErr := h.scrapeSource(ctx, support.Type, support.FetchSource)
 	if scrapeErr != nil {
 		log.Printf("⚠️ Scrape failed: %v", scrapeErr)
 		// Don't return error yet — try clone first

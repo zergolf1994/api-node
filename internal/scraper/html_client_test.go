@@ -2,12 +2,27 @@ package scraper
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestMissAVRequiresTrustedCertificate(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("request reached server with an untrusted certificate")
+	}))
+	defer server.Close()
+
+	_, err := FetchMissAVHTML(t.Context(), server.URL+"?trial=private")
+	var certErr *tls.CertificateVerificationError
+	if !errors.As(err, &certErr) || strings.Contains(err.Error(), "private") {
+		t.Fatalf("expected a certificate error without query parameters, got %v", err)
+	}
+}
 
 func TestFetchHTMLWithRetryHonorsContextDuringBackoff(t *testing.T) {
 	t.Parallel()

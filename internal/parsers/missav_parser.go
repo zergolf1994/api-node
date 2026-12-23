@@ -2,6 +2,7 @@ package parsers
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +14,8 @@ import (
 
 // MissAVParser parses MissAV.com movie pages
 type MissAVParser struct{}
+
+var missAVSlug = regexp.MustCompile("^[a-zA-Z0-9_-]+$")
 
 // NewMissAVParser creates a new MissAV parser
 func NewMissAVParser() *MissAVParser {
@@ -26,15 +29,8 @@ func (p *MissAVParser) GetName() string {
 
 // CanHandle checks if this parser can handle the given URL
 func (p *MissAVParser) CanHandle(rawURL string) bool {
-	domains := []string{
-		"missav.ai", "missav.ws",
-	}
-	for _, d := range domains {
-		if strings.Contains(rawURL, d) {
-			return true
-		}
-	}
-	return false
+	_, slug := p.NormalizeURL(rawURL)
+	return slug != ""
 }
 
 // NeedsHTML returns true — MissAV requires HTML scraping
@@ -47,58 +43,33 @@ func (p *MissAVParser) FetchAndParse(url string) (map[string]interface{}, error)
 	return nil, fmt.Errorf("MissAV parser requires HTML content, use Parse() instead")
 }
 
-// NormalizeURL forces the /en/ locale and extracts the slug from the URL.
+// NormalizeURL forces the English locale and keeps only the caller's explicit
+// query on the fetch URL. Fragments and query parameters are not part of the slug.
 func (p *MissAVParser) NormalizeURL(rawURL string) (string, string) {
-	// Known locale codes used by MissAV
-	locales := map[string]bool{
-		"en": true, "cn": true, "ja": true, "ko": true, "ms": true, "th": true,
-		"de": true, "fr": true, "vi": true, "id": true, "fil": true, "pt": true,
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", ""
+	}
+	host := strings.ToLower(u.Host)
+	switch host {
+	case "missav.ai", "www.missav.ai", "missav.ws", "www.missav.ws":
+	default:
+		return "", ""
 	}
 
-	// Strip fragment (#...) and query string (?...)
-	if idx := strings.Index(rawURL, "#"); idx != -1 {
-		rawURL = rawURL[:idx]
-	}
-	if idx := strings.Index(rawURL, "?"); idx != -1 {
-		rawURL = rawURL[:idx]
-	}
-
-	// Remove trailing slash
-	rawURL = strings.TrimRight(rawURL, "/")
-
-	// Split by "/"
-	parts := strings.Split(rawURL, "/")
-	// URL structure: https://missav.ai[/prefix][/locale]/slug
-	// parts: ["https:", "", "missav.ai", ...]
-
-	if len(parts) < 4 {
-		return rawURL, ""
-	}
-
-	host := parts[2] // e.g. "missav.ai"
-	remaining := parts[3:]
-
-	// Filter out locale codes — the last remaining non-locale segment is the slug
-	var nonLocaleSegments []string
-	for _, seg := range remaining {
-		if !locales[seg] {
-			nonLocaleSegments = append(nonLocaleSegments, seg)
+	var slug string
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		switch seg {
+		case "", "en", "cn", "ja", "ko", "ms", "th", "de", "fr", "vi", "id", "fil", "pt":
+			continue
 		}
+		slug = seg
 	}
-
-	slug := ""
-	if len(nonLocaleSegments) > 0 {
-		// Slug is the last non-locale segment
-		slug = nonLocaleSegments[len(nonLocaleSegments)-1]
+	if !missAVSlug.MatchString(slug) {
+		return "", ""
 	}
-
-	// Rebuild with /en/ locale
-	normalized := "https://" + host + "/en"
-	if slug != "" {
-		normalized += "/" + slug
-	}
-
-	return normalized, slug
+	page := url.URL{Scheme: "https", Host: host, Path: "/en/" + slug, RawQuery: u.RawQuery}
+	return page.String(), slug
 }
 
 // Parse extracts data from MissAV HTML

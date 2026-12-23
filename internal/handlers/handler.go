@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -29,6 +30,20 @@ func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 		"status":  "ok",
 		"service": "api-node",
 	})
+}
+
+func fetchHTML(ctx context.Context, parser parsers.Parser, normalizedURL string) (string, error) {
+	if _, ok := parser.(*parsers.MissAVParser); ok {
+		return scraper.FetchMissAVHTML(ctx, normalizedURL)
+	}
+	return scraper.NewHTMLClient().FetchHTMLWithRetry(ctx, normalizedURL, 3)
+}
+
+func logURL(raw string) string {
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		return raw[:i]
+	}
+	return raw
 }
 
 // Scraper handles URL scraping requests
@@ -61,7 +76,7 @@ func (h *Handler) Scraper(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("📥 Scraping: %s", url)
+	log.Printf("📥 Scraping: %s", logURL(url))
 
 	// Find appropriate parser
 	parser := h.registry.FindParser(url)
@@ -77,15 +92,14 @@ func (h *Handler) Scraper(w http.ResponseWriter, r *http.Request) {
 	if slug != "" {
 		log.Printf("🔗 Slug: %s", slug)
 	}
-	log.Printf("🌐 Normalized URL: %s", normalizedURL)
+	log.Printf("🌐 Normalized URL: %s", logURL(normalizedURL))
 
 	var data map[string]interface{}
 	var err error
 
 	if parser.NeedsHTML() {
 		// Parser needs HTML — fetch it first, then parse
-		client := scraper.NewHTMLClient()
-		html, fetchErr := client.FetchHTMLWithRetry(r.Context(), normalizedURL, 3)
+		html, fetchErr := fetchHTML(r.Context(), parser, normalizedURL)
 		if fetchErr != nil {
 			log.Printf("❌ Fetch error: %v", fetchErr)
 			respondError(w, fmt.Sprintf("Failed to fetch HTML: %v", fetchErr), http.StatusInternalServerError)
@@ -121,7 +135,7 @@ func (h *Handler) Scraper(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(response)
-	log.Printf("✅ Success: %s", normalizedURL)
+	log.Printf("✅ Success: %s", logURL(normalizedURL))
 }
 
 // ListParsers returns all registered parsers

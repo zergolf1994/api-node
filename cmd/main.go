@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"runtime"
 
 	"api-node/internal/config"
 	"api-node/internal/db/database"
@@ -14,8 +15,11 @@ import (
 	"github.com/joho/godotenv"
 )
 
+// Set by the release workflow using -ldflags.
+var version = "dev"
+
 func main() {
-	log.Println("🚀 Starting Web Scraper API Server")
+	log.Printf("🚀 Starting Web Scraper API Server version=%s go=%s", version, runtime.Version())
 
 	// Load .env (optional)
 	_ = godotenv.Load()
@@ -34,8 +38,8 @@ func main() {
 	registry := parsers.NewRegistry()
 
 	// Register parsers
-	registry.Register(parsers.NewGoogleDriveParser(models.OAuthModel.Col()))
 	registry.Register(parsers.NewMissAVParser())
+	registry.Register(parsers.NewGoogleDriveParser(models.OAuthModel.Col()))
 	registry.Register(parsers.NewXVideosParser())
 	registry.Register(parsers.NewPornHubParser())
 	registry.Register(parsers.NewUpload18Parser())

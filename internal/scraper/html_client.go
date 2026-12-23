@@ -19,22 +19,30 @@ import (
 // HTMLClient handles HTML fetching with browser-like headers
 type HTMLClient struct {
 	httpClient *http.Client
+	missAV     bool
 }
 
-// Reuse TCP/TLS connections between scrape requests. A new HTMLClient still
-// gets its own cookie jar, but it does not have to create a new transport and
-// connection pool for every request.
-var sharedHTMLTransport = func() *http.Transport {
+func newHTMLTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // Preserve existing scraper behavior.
 	transport.MaxIdleConns = 100
 	transport.MaxIdleConnsPerHost = 10
 	transport.IdleConnTimeout = 90 * time.Second
+	return transport
+}
+
+// Other HTML parsers retain their existing shared TCP/TLS pool.
+var sharedHTMLTransport = func() *http.Transport {
+	transport := newHTMLTransport()
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // Preserve existing scraper behavior.
 	return transport
 }()
 
 // NewHTMLClient creates a new HTML client
 func NewHTMLClient() *HTMLClient {
+	return newHTMLClient(sharedHTMLTransport)
+}
+
+func newHTMLClient(transport *http.Transport) *HTMLClient {
 	// Create cookie jar for session handling
 	jar, _ := cookiejar.New(nil)
 
@@ -47,9 +55,19 @@ func NewHTMLClient() *HTMLClient {
 		httpClient: &http.Client{
 			Timeout:   timeout,
 			Jar:       jar,
-			Transport: sharedHTMLTransport,
+			Transport: transport,
 		},
 	}
+}
+
+// FetchMissAVHTML matches one standalone -http-only run: a fresh connection
+// pool, normal certificate verification, and no browser fallback or retries.
+func FetchMissAVHTML(ctx context.Context, targetURL string) (string, error) {
+	transport := newHTMLTransport()
+	defer transport.CloseIdleConnections()
+	client := newHTMLClient(transport)
+	client.missAV = true
+	return client.FetchHTML(ctx, targetURL)
 }
 
 // FetchHTML fetches HTML content from the given URL
@@ -60,8 +78,7 @@ func (c *HTMLClient) FetchHTML(ctx context.Context, targetURL string) (string, e
 	}
 
 	// Parse URL to extract domain for Referer
-	parsedURL, _ := url.Parse(targetURL)
-	referer := fmt.Sprintf("%s://%s/", parsedURL.Scheme, parsedURL.Host)
+	referer := fmt.Sprintf("%s://%s/", req.URL.Scheme, req.URL.Host)
 
 	// Set headers to mimic a real Chrome browser
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -79,11 +96,33 @@ func (c *HTMLClient) FetchHTML(ctx context.Context, targetURL string) (string, e
 	req.Header.Set("Referer", referer)
 
 	// Execute request
+	start := time.Now()
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		// net/url includes the complete request URL, including query parameters.
+		if urlErr, ok := err.(*url.Error); ok && c.missAV {
+			err = urlErr.Err
+		}
 		return "", fmt.Errorf("failed to execute request: %w", err)
 	}
 	defer resp.Body.Close()
+	if c.missAV {
+		challenge := strings.EqualFold(resp.Header.Get("Cf-Mitigated"), "challenge")
+		defer func() {
+			cache, age := resp.Header.Get("CF-Cache-Status"), resp.Header.Get("Age")
+			if cache == "" {
+				cache = "-"
+			}
+			if age == "" {
+				age = "-"
+			}
+			log.Printf("missav go_http=%d protocol=%s challenge_header=%t cf_cache_status=%s age=%s http_elapsed=%.3fs",
+				resp.StatusCode, resp.Proto, challenge, cache, age, time.Since(start).Seconds())
+		}()
+		if challenge && resp.StatusCode == http.StatusOK {
+			return "", fmt.Errorf("received a Cloudflare challenge instead of HTML")
+		}
+	}
 
 	// Check status code
 	if resp.StatusCode != http.StatusOK {
@@ -110,7 +149,7 @@ func (c *HTMLClient) FetchHTML(ctx context.Context, targetURL string) (string, e
 		return "", fmt.Errorf("failed to read response: %w", err)
 	}
 
-	log.Printf("📦 Fetched %d bytes from %s", len(body), targetURL)
+	log.Printf("📦 Fetched %d bytes from %s%s", len(body), req.URL.Host, req.URL.EscapedPath())
 
 	return string(body), nil
 }
